@@ -2,29 +2,38 @@
 import 'dotenv/config'
 import express from 'express'
 import cors from 'cors'
+import path from 'path'
+
 import { chatHandler, modelInfoHandler } from './chat.js'
+
 import {
   executeHandler,
   streamHandler,
   generateHandler,
 } from './generate.js'
+
 import {
   runAgentWorkflow,
   streamAgentWorkflow,
 } from './agent.js'
+
 import type { StoryPlan } from './agent.js'
+
 import { refinePrompt } from './prompt-refine.js'
 import { mcpClient } from './mcp-client.js'
+
 import {
   loadConfig,
   saveConfig,
   onConfigChange,
 } from './mcp-config.js'
+
 import {
   initTrackers,
   startIdleCheck,
   getTrackerStatuses,
 } from './model-tracker.js'
+
 import {
   createSession,
   getSessions,
@@ -34,6 +43,7 @@ import {
   removeSession,
   clearSessionMessages,
 } from './db.js'
+
 import type { ServerConfig } from './mcp-config.js'
 
 const app = express()
@@ -41,19 +51,25 @@ const app = express()
 app.use(cors())
 app.use(express.json({ limit: '100mb' }))
 
+const PORT = parseInt(process.env.PORT || '3001', 10)
+
+const DIST_DIR = path.resolve(process.cwd(), 'dist')
+const FRONTEND_INDEX = path.join(DIST_DIR, 'index.html')
+
+// Request logging
 app.use((req, _res, next) => {
   if (req.method === 'POST') {
     const contentLength = req.headers['content-length']
 
     if (contentLength) {
       const mb = (
-        parseInt(contentLength) /
+        parseInt(contentLength, 10) /
         1024 /
         1024
       ).toFixed(1)
 
       console.log(
-        `[req] ${req.method} ${req.url} — ${mb}MB`
+        `[req] ${req.method} ${req.url} - ${mb}MB`
       )
     }
   }
@@ -61,15 +77,27 @@ app.use((req, _res, next) => {
   next()
 })
 
-const PORT = parseInt(process.env.PORT || '3001', 10)
+// Health check for Render and deployment monitoring
+app.get('/health', (_req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    application: 'Creative AI',
+  })
+})
 
-// ── Chat & Tool Execution ─────────────────────────────────────────────
+// --------------------------------------------------
+// Chat and Tool Execution
+// --------------------------------------------------
 
 app.post('/api/chat', chatHandler)
+
 app.post('/api/tools/execute', executeHandler)
+
 app.get('/api/tools/stream/:jobId', streamHandler)
 
-// ── Story Agent Workflow ──────────────────────────────────────────────
+// --------------------------------------------------
+// Story Agent Workflow
+// --------------------------------------------------
 
 app.post('/api/workflow', async (req, res) => {
   try {
@@ -102,7 +130,6 @@ app.post('/api/workflow', async (req, res) => {
 })
 
 // Streaming story plan generation
-
 app.post('/api/workflow/stream', async (req, res) => {
   const { message, history } = req.body as {
     message: string
@@ -164,7 +191,6 @@ app.post('/api/workflow/stream', async (req, res) => {
 })
 
 // Approve a story plan
-
 app.post('/api/workflow/approve', async (req, res) => {
   try {
     const { plan } = req.body as {
@@ -201,12 +227,14 @@ app.post('/api/workflow/approve', async (req, res) => {
   }
 })
 
-// Backward-compatible generate endpoint
-
+// Image generation
 app.post('/api/generate', generateHandler)
+
 app.get('/api/generate/stream/:jobId', streamHandler)
 
-// ── Model Info ────────────────────────────────────────────────────────
+// --------------------------------------------------
+// Model Information
+// --------------------------------------------------
 
 app.get('/api/model', modelInfoHandler)
 
@@ -220,7 +248,9 @@ app.get('/api/model/status', (_req, res) => {
   })
 })
 
-// ── MCP Server Management ─────────────────────────────────────────────
+// --------------------------------------------------
+// MCP Server Management
+// --------------------------------------------------
 
 app.get('/api/mcp-servers', (_req, res) => {
   const config = loadConfig()
@@ -432,7 +462,9 @@ app.get('/api/mcp-servers/:name/tools', (req, res) => {
   })
 })
 
-// ── Prompt Refinement ─────────────────────────────────────────────────
+// --------------------------------------------------
+// Prompt Refinement
+// --------------------------------------------------
 
 app.post('/api/refine', async (req, res) => {
   try {
@@ -456,7 +488,7 @@ app.post('/api/refine', async (req, res) => {
 
     if (!apiKey) {
       res.status(400).json({
-        error: 'OPENAI_API_KEY not configured in .env',
+        error: 'OPENAI_API_KEY not configured',
       })
       return
     }
@@ -478,7 +510,9 @@ app.post('/api/refine', async (req, res) => {
   }
 })
 
-// ── Session CRUD ─────────────────────────────────────────────────────
+// --------------------------------------------------
+// Session CRUD
+// --------------------------------------------------
 
 app.get('/api/sessions', (_req, res) => {
   res.json(getSessions())
@@ -506,7 +540,9 @@ app.delete('/api/sessions/:id', (req, res) => {
   res.json({ ok: true })
 })
 
-// ── Message CRUD ─────────────────────────────────────────────────────
+// --------------------------------------------------
+// Message CRUD
+// --------------------------------------------------
 
 app.get('/api/sessions/:id/messages', (req, res) => {
   res.json(getMessages(req.params.id))
@@ -524,24 +560,42 @@ app.delete('/api/sessions/:id/messages', (req, res) => {
   res.json({ ok: true })
 })
 
-// ── Startup ───────────────────────────────────────────────────────────
+// --------------------------------------------------
+// Unknown API routes
+// --------------------------------------------------
 
-async function start() {
+app.use('/api', (_req, res) => {
+  res.status(404).json({
+    error: 'API endpoint not found',
+  })
+})
+
+// --------------------------------------------------
+// Serve React Frontend
+// --------------------------------------------------
+
+app.use(express.static(DIST_DIR))
+
+app.get(/.*/, (_req, res, next) => {
+  res.sendFile(FRONTEND_INDEX, (err) => {
+    if (err) {
+      next(err)
+    }
+  })
+})
+
+// --------------------------------------------------
+// Startup
+// --------------------------------------------------
+
+function start() {
   const config = loadConfig()
 
   console.log(
-    `[startup] Starting MCP connections for ${config.servers.length} server(s)...`
+    `[startup] Preparing ${config.servers.length} MCP server(s)...`
   )
 
-  // Wait for all initial MCP connection attempts.
-  await mcpClient.connectAll(config.servers)
-
-  mcpClient.startHealthCheck()
-
-  console.log(
-    `[startup] Available MCP tools: ${mcpClient.getAggregatedTools().length}`
-  )
-
+  // Initialize model trackers without blocking HTTP startup.
   initTrackers(config.servers)
   startIdleCheck()
 
@@ -549,14 +603,44 @@ async function start() {
     initTrackers(newConfig.servers)
   })
 
-  app.listen(PORT, () => {
+  // Start the HTTP server immediately.
+  const server = app.listen(PORT, () => {
     console.log(
-      `[OminiUI server] listening on http://localhost:${PORT}`
+      `[Creative AI] Server listening on port ${PORT}`
     )
+
+    console.log(
+      `[Creative AI] Frontend directory: ${DIST_DIR}`
+    )
+
+    console.log(
+      `[Creative AI] Health check: http://localhost:${PORT}/health`
+    )
+
+    console.log(
+      '[startup] Starting MCP connections in the background...'
+    )
+
+    // MCP connections must not prevent the HTTP server from starting.
+    mcpClient.startHealthCheck()
+
+    void mcpClient.connectAll(config.servers)
+      .then(() => {
+        console.log(
+          `[startup] MCP initialization finished. Available tools: ${mcpClient.getAggregatedTools().length}`
+        )
+      })
+      .catch((err) => {
+        console.error(
+          '[startup] MCP initialization error:',
+          err
+        )
+      })
+  })
+
+  server.on('error', (err) => {
+    console.error('[server] HTTP server error:', err)
   })
 }
 
-start().catch((err) => {
-  console.error('[startup] Fatal error:', err)
-  process.exit(1)
-})
+start()
