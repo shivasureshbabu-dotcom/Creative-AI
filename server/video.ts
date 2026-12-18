@@ -6,6 +6,9 @@ import { spawn } from 'child_process'
 import { randomUUID } from 'crypto'
 import path from 'path'
 import os from 'os'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
+import { createWriteStream } from 'fs'
 import {
   mkdir,
   readFile,
@@ -51,8 +54,10 @@ const OUTPUT_DIR = path.resolve(
 )
 
 const CACHE_DURATION = 24 * 60 * 60 * 1000
-const MAX_CLIP_BYTES = 20 * 1024 * 1024
+const MAX_CLIP_BYTES = 15 * 1024 * 1024
 const MAX_SCENES = 3
+const OUTPUT_WIDTH = 854
+const OUTPUT_HEIGHT = 480
 
 let searchCache: Record<string, CachedSearch> | null = null
 
@@ -111,9 +116,7 @@ async function planScenes(
   const model = getModelName()
 
   if (!model) {
-    throw new Error(
-      'No AI model is configured. Configure your LLM environment settings.',
-    )
+    throw new Error('No AI model is configured for video planning.')
   }
 
   const client = getModelClient()
@@ -216,9 +219,7 @@ async function searchPixabay(
 
   const response = await fetch(
     `https://pixabay.com/api/videos/?${params.toString()}`,
-    {
-      signal: AbortSignal.timeout(20000),
-    },
+    { signal: AbortSignal.timeout(20000) },
   )
 
   if (!response.ok) {
@@ -241,7 +242,7 @@ async function searchPixabay(
     (hit) =>
       hit.id &&
       hit.videos &&
-      (hit.videos.medium?.url || hit.videos.small?.url),
+      (hit.videos.small?.url || hit.videos.medium?.url),
   )
 
   cache[normalizedQuery] = {
@@ -250,30 +251,29 @@ async function searchPixabay(
   }
 
   await saveCache()
-
   return hits
 }
 
-function getSafeVideoUrls(video: PixabayVideo): string[] {
-  const urls = [
-    video.videos.medium?.url,
-    video.videos.small?.url,
-  ].filter((url): url is string => Boolean(url))
+function getSafeVideoUrl(video: PixabayVideo): string {
+  // Prefer the smaller file to reduce download and memory usage.
+  const url =
+    video.videos.small?.url ||
+    video.videos.medium?.url
 
-  const safeUrls = urls.filter((url) => {
-    try {
-      const parsed = new URL(url)
+  if (!url) {
+    throw new Error('Pixabay returned a video without a download URL.')
+  }
 
-      return (
-        parsed.protocol === 'https:' &&
-        parsed.hostname === 'cdn.pixabay.com'
-      )
-    } catch {
-      return false
-    }
-  })
+  const parsed = new URL(url)
 
-  return [...new Set(safeUrls)]
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'cdn.pixabay.com'
+  ) {
+    throw new Error('Pixabay returned an unexpected video URL.')
+  }
+
+  return url
 }
 
 async function downloadClip(
@@ -284,7 +284,7 @@ async function downloadClip(
     signal: AbortSignal.timeout(45000),
   })
 
-  if (!response.ok) {
+  if (!response.ok || !response.body) {
     throw new Error(
       `Unable to download a video clip (${response.status}).`,
     )
@@ -295,79 +295,44 @@ async function downloadClip(
   )
 
   if (contentLength > MAX_CLIP_BYTES) {
-    await response.body?.cancel()
-    throw new Error('Video clip is larger than 20 MB. Trying another clip.')
+    throw new Error('Video clip is larger than the 15 MB limit.')
   }
 
-  if (!response.body) {
-    throw new Error('The video download returned an empty response.')
-  }
+  let downloadedBytes = 0
 
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let totalBytes = 0
+  const sizeLimiter = new Transform({
+    transform(chunk, encoding, callback) {
+      const buffer = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk, encoding)
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
+      downloadedBytes += buffer.length
 
-      if (done) break
-      if (!value) continue
-
-      totalBytes += value.byteLength
-
-      if (totalBytes > MAX_CLIP_BYTES) {
-        await reader.cancel()
-        throw new Error(
-          'Video clip exceeded 20 MB while downloading. Trying another clip.',
+      if (downloadedBytes > MAX_CLIP_BYTES) {
+        callback(
+          new Error('Video clip exceeded the 15 MB download limit.'),
         )
+        return
       }
 
-      chunks.push(value)
+      callback(null, buffer)
+    },
+  })
+
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body as any),
+      sizeLimiter,
+      createWriteStream(destination),
+    )
+
+    if (downloadedBytes === 0) {
+      throw new Error('Pixabay returned an empty video file.')
     }
-  } finally {
-    reader.releaseLock()
+  } catch (error) {
+    await rm(destination, { force: true }).catch(() => {})
+    throw error
   }
-
-  if (totalBytes === 0) {
-    throw new Error('The downloaded video clip is empty.')
-  }
-
-  const buffer = Buffer.concat(
-    chunks.map((chunk) => Buffer.from(chunk)),
-  )
-
-  await writeFile(destination, buffer)
-}
-
-async function downloadBestClip(
-  video: PixabayVideo,
-  destination: string,
-): Promise<void> {
-  const urls = getSafeVideoUrls(video)
-
-  if (urls.length === 0) {
-    throw new Error('No supported Pixabay video format is available.')
-  }
-
-  let lastError: unknown
-
-  for (const url of urls) {
-    try {
-      await downloadClip(url, destination)
-      return
-    } catch (error) {
-      lastError = error
-      console.warn(
-        `[video-generation] Skipping format for Pixabay video ${video.id}:`,
-        error instanceof Error ? error.message : error,
-      )
-    }
-  }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Could not download this Pixabay video.')
 }
 
 function runFfmpeg(args: string[]): Promise<void> {
@@ -378,39 +343,52 @@ function runFfmpeg(args: string[]): Promise<void> {
   }
 
   return new Promise((resolve, reject) => {
-    const process = spawn(ffmpegPath, args, {
-      windowsHide: true,
-    })
+    const process = spawn(
+      ffmpegPath,
+      [
+        '-threads',
+        '1',
+        '-filter_threads',
+        '1',
+        ...args,
+      ],
+      { windowsHide: true },
+    )
 
     let stderr = ''
+    let settled = false
+
+    const finish = (error?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+
+      if (error) reject(error)
+      else resolve()
+    }
+
+    const timeout = setTimeout(() => {
+      process.kill()
+      finish(new Error('Video rendering timed out.'))
+    }, 90000)
 
     process.stderr.on('data', (chunk) => {
       stderr += chunk.toString()
 
-      if (stderr.length > 6000) {
-        stderr = stderr.slice(-6000)
+      if (stderr.length > 4000) {
+        stderr = stderr.slice(-4000)
       }
     })
 
-    const timeout = setTimeout(() => {
-      process.kill()
-      reject(new Error('Video rendering timed out.'))
-    }, 120000)
-
-    process.on('error', (error) => {
-      clearTimeout(timeout)
-      reject(error)
-    })
+    process.on('error', (error) => finish(error))
 
     process.on('close', (code) => {
-      clearTimeout(timeout)
-
       if (code === 0) {
-        resolve()
+        finish()
       } else {
-        reject(
+        finish(
           new Error(
-            `FFmpeg rendering failed: ${stderr.slice(-1500)}`,
+            `FFmpeg rendering failed: ${stderr.slice(-1200)}`,
           ),
         )
       }
@@ -425,6 +403,7 @@ async function renderVideo(
 ): Promise<void> {
   const segments: string[] = []
 
+  // Render one clip at a time to keep peak memory usage lower.
   for (let i = 0; i < clipPaths.length; i++) {
     const segmentPath = path.join(
       workDir,
@@ -436,18 +415,20 @@ async function renderVideo(
       '-i',
       clipPaths[i],
       '-t',
-      '5',
+      '4',
       '-map',
       '0:v:0',
       '-vf',
-      'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=24,setsar=1,format=yuv420p',
+      `scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease,pad=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:(ow-iw)/2:(oh-ih)/2,fps=20,format=yuv420p`,
       '-an',
       '-c:v',
       'libx264',
+      '-threads',
+      '1',
       '-preset',
-      'veryfast',
+      'ultrafast',
       '-crf',
-      '28',
+      '30',
       '-pix_fmt',
       'yuv420p',
       segmentPath,
@@ -460,7 +441,10 @@ async function renderVideo(
 
   const listContent = segments
     .map((file) => {
-      const safePath = file.replace(/\\/g, '/').replace(/'/g, "'\\''")
+      const safePath = file
+        .replace(/\\/g, '/')
+        .replace(/'/g, "'\\''")
+
       return `file '${safePath}'`
     })
     .join('\n')
@@ -531,14 +515,13 @@ export async function videoGenerateHandler(
     )
 
     const selectedVideos: PixabayVideo[] = []
-    const selectedScenes: VideoScene[] = []
-    const usedIds = new Set<number>()
     const clipPaths: string[] = []
+    const usedIds = new Set<number>()
 
+    // Try alternate Pixabay results when a clip is too large or unavailable.
     for (const scene of scenes) {
       const results = await searchPixabay(scene.searchQuery)
-
-      let downloaded = false
+      let sceneDownloaded = false
 
       for (const video of results) {
         if (usedIds.has(video.id)) continue
@@ -549,28 +532,25 @@ export async function videoGenerateHandler(
         )
 
         try {
-          await downloadBestClip(video, clipPath)
-
-          clipPaths.push(clipPath)
-          selectedVideos.push(video)
-          selectedScenes.push(scene)
-          usedIds.add(video.id)
-          downloaded = true
-
-          console.log(
-            `[video-generation] Selected Pixabay video ${video.id}`,
+          await downloadClip(
+            getSafeVideoUrl(video),
+            clipPath,
           )
 
+          selectedVideos.push(video)
+          clipPaths.push(clipPath)
+          usedIds.add(video.id)
+          sceneDownloaded = true
           break
-        } catch (error) {
+        } catch (error: any) {
           console.warn(
-            `[video-generation] Skipping Pixabay video ${video.id}:`,
-            error instanceof Error ? error.message : error,
+            `[video-generation] Skipping Pixabay clip ${video.id}:`,
+            error?.message || error,
           )
         }
       }
 
-      if (!downloaded) {
+      if (!sceneDownloaded) {
         console.warn(
           `[video-generation] No suitable clip found for scene: ${scene.searchQuery}`,
         )
@@ -579,7 +559,7 @@ export async function videoGenerateHandler(
 
     if (clipPaths.length < 2) {
       throw new Error(
-        'Could not find at least two downloadable video clips. Please try another prompt or try again later.',
+        'Not enough small video clips could be downloaded. Please try another prompt.',
       )
     }
 
@@ -607,7 +587,7 @@ export async function videoGenerateHandler(
       description:
         'Your video was assembled from Pixabay stock footage using AI-planned scenes.',
       videoSources,
-      scenes: selectedScenes,
+      scenes,
     })
   } catch (error: any) {
     console.error(
