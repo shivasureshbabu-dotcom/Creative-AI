@@ -1,4 +1,3 @@
-
 import { useState, useRef, useEffect, useCallback } from 'react'
 import MessageBubble from './MessageBubble'
 
@@ -122,6 +121,7 @@ export default function Chat({
   const [refineEnabled, setRefineEnabled] = useState(false)
   const [refining, setRefining] = useState(false)
   const [storyAgentMode, setStoryAgentMode] = useState(false)
+  const [generationMode, setGenerationMode] = useState<'image' | 'video'>('image')
   const [pendingPlan, setPendingPlan] = useState<StoryPlan | null>(null)
 
   const fileRef = useRef<HTMLInputElement>(null)
@@ -309,6 +309,11 @@ export default function Chat({
 
     if (!text || loading) return
 
+    if (generationMode === 'video' && uploadedImages.length > 0) {
+      setError('Video creation currently uses a text prompt only. Remove attached files or switch to Image mode.')
+      return
+    }
+
     setError('')
 
     let finalText = text
@@ -403,11 +408,62 @@ export default function Chat({
          *
          * Uploaded files continue through the existing chat/tool workflow.
          */
+        const shouldGenerateVideo =
+          generationMode === 'video' && uploadedImages.length === 0
+
         const shouldGenerateImage =
+          generationMode === 'image' &&
           uploadedImages.length === 0 &&
           isImageGenerationRequest(finalText)
 
-        if (shouldGenerateImage) {
+        if (shouldGenerateVideo) {
+          console.log('[chat] Video creation requested:', finalText)
+
+          const progressMsg: any = {
+            role: 'assistant',
+            content: 'Planning scenes and assembling your video from Pixabay footage...',
+            toolName: 'generate_video',
+            generating: true,
+          }
+
+          onUpdateMessages([...newMessages, progressMsg])
+
+          const resp = await fetch('/api/video/generate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ prompt: finalText }),
+          })
+
+          if (!resp.ok) {
+            const err = await resp.json().catch(() => ({
+              error: 'Video creation failed',
+            }))
+
+            throw new Error(err.error || `HTTP ${resp.status}`)
+          }
+
+          const data = await resp.json()
+
+          if (!data.videoUrl) {
+            throw new Error('Video creation returned no video URL.')
+          }
+
+          const videoMsg: any = {
+            role: 'tool',
+            content: data.description || 'Video created successfully from stock footage.',
+            tool_call_id: 'pixabay-video-creation',
+            toolName: 'generate_video',
+            videoUrl: data.videoUrl,
+            prompt: finalText,
+            scenes: data.scenes || [],
+            videoSources: data.videoSources || [],
+          }
+
+          onUpdateMessages([...newMessages, videoMsg])
+          onPersistMessage(videoMsg)
+        } else if (shouldGenerateImage) {
           console.log('[chat] Image generation intent detected:', finalText)
 
           const progressMsg: any = {
@@ -732,6 +788,27 @@ export default function Chat({
 
           <div className="input-tools">
             <button
+              className={`btn-tool ${generationMode === 'image' ? 'active' : ''}`}
+              onClick={() => setGenerationMode('image')}
+              aria-pressed={generationMode === 'image'}
+              title="Create images with the existing image-generation model"
+            >
+              🖼 Image
+            </button>
+
+            <button
+              className={`btn-tool ${generationMode === 'video' ? 'active' : ''}`}
+              onClick={() => {
+                setGenerationMode('video')
+                setStoryAgentMode(false)
+              }}
+              aria-pressed={generationMode === 'video'}
+              title="Create a short video by combining relevant Pixabay stock footage"
+            >
+              🎬 Video
+            </button>
+
+            <button
               className="btn-tool"
               onClick={() => fileRef.current?.click()}
               disabled={uploadedImages.length >= 6}
@@ -766,7 +843,11 @@ export default function Chat({
 
             <button
               className={`btn-tool ${storyAgentMode ? 'active' : ''}`}
-              onClick={() => setStoryAgentMode(!storyAgentMode)}
+              onClick={() => {
+                const nextEnabled = !storyAgentMode
+                setStoryAgentMode(nextEnabled)
+                if (nextEnabled) setGenerationMode('image')
+              }}
               title="Story Agent mode: plan a visual story with scenes, then review and approve before generating"
             >
               @ {storyAgentMode ? 'Story Agent ON' : 'Story Agent'}
@@ -782,7 +863,9 @@ export default function Chat({
               placeholder={
                 storyAgentMode
                   ? 'Describe a story you want to create (characters, scenes, style)...'
-                  : 'Describe an image to create, or upload a photo and describe edits...'
+                  : generationMode === 'video'
+                    ? 'Describe the video you want to assemble from stock footage...'
+                    : 'Describe an image to create, or upload a photo and describe edits...'
               }
               rows={1}
             />
@@ -801,6 +884,7 @@ export default function Chat({
             Press Enter to send | Shift+Enter for new line
             {refineEnabled && ' | * Prompt enhancement ON'}
             {storyAgentMode && ' | @ Story Agent ON'}
+            {generationMode === 'video' && ' | 🎬 Stock-footage video mode'}
           </div>
         </div>
       </div>

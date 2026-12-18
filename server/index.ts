@@ -12,6 +12,8 @@ import {
   generateHandler,
 } from './generate.js'
 
+import { videoGenerateHandler } from './video.js'
+
 import {
   runAgentWorkflow,
   streamAgentWorkflow,
@@ -55,6 +57,7 @@ const PORT = parseInt(process.env.PORT || '3001', 10)
 
 const DIST_DIR = path.resolve(process.cwd(), 'dist')
 const FRONTEND_INDEX = path.join(DIST_DIR, 'index.html')
+const RESULTS_DIR = path.resolve(process.cwd(), 'results')
 
 // Request logging
 app.use((req, _res, next) => {
@@ -77,13 +80,22 @@ app.use((req, _res, next) => {
   next()
 })
 
-// Health check for Render and deployment monitoring
+// Health check
 app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
     application: 'Creative AI',
   })
 })
+
+// Serve generated video files
+app.use(
+  '/results',
+  express.static(RESULTS_DIR, {
+    fallthrough: true,
+    index: false,
+  })
+)
 
 // --------------------------------------------------
 // Chat and Tool Execution
@@ -227,10 +239,19 @@ app.post('/api/workflow/approve', async (req, res) => {
   }
 })
 
-// Image generation
+// --------------------------------------------------
+// Image Generation
+// --------------------------------------------------
+
 app.post('/api/generate', generateHandler)
 
 app.get('/api/generate/stream/:jobId', streamHandler)
+
+// --------------------------------------------------
+// Video Generation
+// --------------------------------------------------
+
+app.post('/api/video/generate', videoGenerateHandler)
 
 // --------------------------------------------------
 // Model Information
@@ -595,7 +616,6 @@ function start() {
     `[startup] Preparing ${config.servers.length} MCP server(s)...`
   )
 
-  // Initialize model trackers without blocking HTTP startup.
   initTrackers(config.servers)
   startIdleCheck()
 
@@ -603,7 +623,6 @@ function start() {
     initTrackers(newConfig.servers)
   })
 
-  // Start the HTTP server immediately.
   const server = app.listen(PORT, () => {
     console.log(
       `[Creative AI] Server listening on port ${PORT}`
@@ -621,7 +640,6 @@ function start() {
       '[startup] Starting MCP connections in the background...'
     )
 
-    // MCP connections must not prevent the HTTP server from starting.
     mcpClient.startHealthCheck()
 
     void mcpClient.connectAll(config.servers)

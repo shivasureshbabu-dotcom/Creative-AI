@@ -1,3 +1,4 @@
+
 interface Props {
   msg: any
   onImageClick: (src: string) => void
@@ -7,114 +8,135 @@ interface Props {
 
 function getToolIcon(toolName: string): string {
   if (toolName.includes('video')) return '🎬'
-  if (toolName.includes('create') || toolName.includes('generate')) return '🎨'
+  if (toolName.includes('image')) return '🎨'
+  if (toolName.includes('search')) return '🔍'
   if (toolName.includes('edit')) return '✏️'
-  if (toolName.includes('subject')) return '👤'
-  return '🔧'
+  if (toolName.includes('file')) return '📄'
+  return '⚙️'
 }
 
 function getToolLabel(toolName: string): string {
-  // Extract server name prefix for display
-  const parts = toolName.split('_')
-  if (parts.length > 1) {
-    const serverName = parts[0]
-    const action = parts.slice(1).join(' ')
-    return `${serverName} · ${action.replace(/_/g, ' ')}`
-  }
+  if (toolName.includes('video')) return 'Video Generation'
+  if (toolName.includes('image')) return 'Image Generation'
+  if (toolName.includes('search')) return 'Search'
+  if (toolName.includes('edit')) return 'Image Editing'
   return toolName.replace(/_/g, ' ')
 }
 
-function getProgressLabel(toolName: string): string {
-  if (toolName.includes('video')) return 'Generating video'
-  if (toolName.includes('edit')) return 'Editing image'
-  if (toolName.includes('subject')) return 'Generating with references'
-  return 'Generating image'
+function getDownloadName(prompt: string, extension: string): string {
+  const safeName = (prompt || 'creative-ai')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 45)
+
+  return `${safeName || 'creative-ai'}.${extension}`
 }
 
-function getDownloadFilename(toolName: string): string {
-  const serverName = toolName.split('_')[0] || 'output'
-  const ext = toolName.includes('video') ? 'mp4' : 'png'
-  return `${serverName}_${Date.now()}.${ext}`
-}
-
-export default function MessageBubble({ msg, onImageClick, onDownload, onAddToAttachment }: Props) {
+export default function MessageBubble({
+  msg,
+  onImageClick,
+  onDownload,
+  onAddToAttachment,
+}: Props) {
   const isUser = msg.role === 'user'
-  const isTool = msg.role === 'tool'
-  const isAssistant = msg.role === 'assistant'
-  const isStoryPlan = msg.messageType === 'story-plan'
+
+  const getVideoUrl = (url: string) => {
+    if (!url) return ''
+
+    // In local development, video files are served by Express.
+    if (
+      import.meta.env.DEV &&
+      url.startsWith('/results/')
+    ) {
+      return `http://localhost:3001${url}`
+    }
+
+    return url
+  }
 
   return (
-    <div className="message">
+    <div className={`message ${isUser ? 'user-message' : ''}`}>
       <div className={`message-avatar ${isUser ? 'user' : 'assistant'}`}>
-        {isUser ? 'U' : isStoryPlan ? 'S' : '✦'}
+        {isUser ? 'U' : '✦'}
       </div>
+
       <div className="message-body">
         <div className="message-role">
-          {isUser ? 'You' : isTool ? getToolLabel(msg.toolName || 'Tool') : isStoryPlan ? 'Story Agent' : 'Assistant'}
+          {isUser ? 'You' : 'Creative AI'}
         </div>
 
-        {/* User-attached images */}
-        {isUser && msg.images && msg.images.length > 0 && (
-          <div className="user-attached-images">
-            {msg.images.map((b64: string, i: number) => (
-              <div key={i} className="user-attached-thumb" onClick={() => onImageClick(`data:image/png;base64,${b64}`)}>
-                <img src={`data:image/png;base64,${b64}`} alt={`Attached ${i + 1}`} />
-              </div>
-            ))}
+        {/* Attached images */}
+        {isUser && msg.images?.length > 0 && (
+          <div className="attached-images">
+            {msg.images.map((img: string, i: number) => {
+              const src = img.startsWith('data:')
+                ? img
+                : `data:image/png;base64,${img}`
+
+              return (
+                <img
+                  key={i}
+                  src={src}
+                  alt={`Attachment ${i + 1}`}
+                  className="attached-image"
+                  onClick={() => onImageClick(src)}
+                />
+              )
+            })}
           </div>
         )}
 
-        {/* Story plan inline card */}
-        {isStoryPlan && msg.plan && (
-          <div className="story-plan-inline">
-            <div className="story-plan-inline-title">{msg.plan.title}</div>
-            <div className="story-plan-inline-synopsis">{msg.plan.synopsis}</div>
-            <div className="story-plan-inline-stats">
-              {msg.plan.scenes?.length || 0} scenes | {msg.plan.characters?.length || 0} characters
-              {msg.plan.style && ` | Style: ${msg.plan.style}`}
+        {/* Story plan */}
+        {msg.messageType === 'story-plan' && msg.plan && (
+          <div className="story-plan-card">
+            <div className="story-plan-heading">
+              📖 {msg.plan.title}
             </div>
+
+            <p>{msg.plan.synopsis}</p>
+
+            <div className="story-plan-style">
+              Style: {msg.plan.style}
+            </div>
+
             {msg.plan.characters?.length > 0 && (
-              <div className="story-plan-chars-detail">
-                {msg.plan.characters.map((ch: any, i: number) => (
-                  <div key={i} className="story-plan-char-detail">
-                    <span className="story-plan-char-name">{ch.name}</span>
-                    <span className="story-plan-char-desc">{ch.description}</span>
-                    <span className="story-plan-char-visual">{ch.visualNotes}</span>
+              <div className="story-plan-section">
+                <strong>Characters</strong>
+
+                {msg.plan.characters.map((character: any, i: number) => (
+                  <div key={i} className="story-character">
+                    <strong>{character.name}</strong>
+                    <p>{character.description}</p>
+                    {character.visualNotes && (
+                      <small>{character.visualNotes}</small>
+                    )}
                   </div>
                 ))}
               </div>
             )}
+
             {msg.plan.scenes?.length > 0 && (
-              <div className="story-plan-scenes-detail">
-                {msg.plan.scenes.map((sc: any, i: number) => (
-                  <div key={i} className="story-plan-scene-detail">
-                    <div className="story-plan-scene-header">
-                      Scene {sc.sceneNumber}: {sc.title}
-                    </div>
-                    <div className="story-plan-scene-desc">{sc.description}</div>
-                    <div className="story-plan-scene-meta">
-                      {sc.setting && <span>Setting: {sc.setting}</span>}
-                      {sc.mood && <span>Mood: {sc.mood}</span>}
-                      {sc.cameraAngle && <span>Camera: {sc.cameraAngle}</span>}
-                    </div>
-                    {sc.characters?.length > 0 && (
-                      <div className="story-plan-scene-chars">
-                        {sc.characters.map((c: string, ci: number) => (
-                          <span key={ci} className="story-plan-char-tag">{c}</span>
-                        ))}
-                      </div>
-                    )}
-                    {sc.imagePrompt && (
-                      <div className="story-plan-scene-prompt">
-                        <div className="story-plan-prompt-label">Image Prompt</div>
-                        <div className="story-plan-prompt-text">{sc.imagePrompt}</div>
-                        <button
-                          className="story-plan-copy-btn"
-                          onClick={() => navigator.clipboard.writeText(sc.imagePrompt)}
-                        >
-                          Copy prompt
-                        </button>
-                      </div>
+              <div className="story-plan-section">
+                <strong>Scenes</strong>
+
+                {msg.plan.scenes.map((scene: any, i: number) => (
+                  <div key={i} className="story-scene">
+                    <strong>
+                      Scene {scene.sceneNumber || i + 1}: {scene.title}
+                    </strong>
+
+                    <p>{scene.description}</p>
+
+                    <small>
+                      Setting: {scene.setting} · Mood: {scene.mood}
+                    </small>
+
+                    {scene.imagePrompt && (
+                      <details>
+                        <summary>Image prompt</summary>
+                        <p>{scene.imagePrompt}</p>
+                      </details>
                     )}
                   </div>
                 ))}
@@ -123,124 +145,194 @@ export default function MessageBubble({ msg, onImageClick, onDownload, onAddToAt
           </div>
         )}
 
-        {/* Text content */}
+        {/* Message text */}
         {msg.content && (
           <div className="message-content">
-            <p>{msg.content}</p>
+            {msg.content}
           </div>
         )}
 
-        {/* Tool call cards */}
+        {/* Tool calls */}
         {msg.tool_calls?.map((tc: any, i: number) => {
-          const args = JSON.parse(tc.function.arguments || '{}')
+          const toolName = tc.function?.name || 'tool'
+
           return (
             <div key={i} className="tool-call-card">
-              <div className="tool-call-header">
-                <span className="tool-call-icon">
-                  {getToolIcon(tc.function.name)}
-                </span>
-                <span className="tool-call-name">{getToolLabel(tc.function.name)}</span>
-                <span className="tool-call-status">
-                  <span className="status-dot" style={{ background: 'var(--accent)' }} />
-                  calling
-                </span>
-              </div>
-              <div className="tool-call-body">
-                {args.prompt && (
-                  <div className="tool-call-param">
-                    <div className="tool-call-param-label">Prompt</div>
-                    <div className="tool-call-param-value">{args.prompt}</div>
-                  </div>
-                )}
-                {args.width && args.height && (
-                  <div className="tool-call-param">
-                    <div className="tool-call-param-label">Size</div>
-                    <div className="tool-call-param-value">
-                      {args.width} × {args.height}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <span className="tool-icon">
+                {getToolIcon(toolName)}
+              </span>
+
+              <span className="tool-label">
+                {getToolLabel(toolName)}
+              </span>
+
+              <span className="tool-status">
+                Requested
+              </span>
             </div>
           )
         })}
 
         {/* Generation progress */}
         {msg.generating && (
-          <div className="progress-container">
-            <div className="progress-bar-track">
-              <div
-                className="progress-bar-fill"
-                style={{
-                  width: `${Math.round(((msg.progress?.step || 0) / (msg.progress?.total || 1)) * 100)}%`,
-                }}
-              />
+          <div className="generation-progress">
+            <div className="generation-progress-icon">
+              {getToolIcon(msg.toolName || 'image')}
             </div>
-            <div className="progress-info">
-              <span>{getProgressLabel(msg.toolName || '')}</span>
-              <span>
-                Step {msg.progress?.step || 0} / {msg.progress?.total || '?'}
-              </span>
+
+            <div className="generation-progress-text">
+              {msg.content || 'Working on your creation...'}
             </div>
-            {msg.progress?.preview && (
-              <div className="progress-preview">
-                <img
-                  src={`data:image/jpeg;base64,${msg.progress.preview}`}
-                  alt="Preview"
-                />
-              </div>
-            )}
+
+            <div className="typing-indicator">
+              <div className="typing-dot" />
+              <div className="typing-dot" />
+              <div className="typing-dot" />
+            </div>
           </div>
         )}
 
-        {/* Generated/edited image or video */}
+        {/* Generated image */}
         {msg.image && (
           <div className="generated-image-container">
             <img
-              className="generated-image"
-              src={`data:image/png;base64,${msg.image}`}
+              src={
+                msg.image.startsWith('data:')
+                  ? msg.image
+                  : `data:image/png;base64,${msg.image}`
+              }
               alt={msg.prompt || 'Generated image'}
-              onClick={() => onImageClick(`data:image/png;base64,${msg.image}`)}
+              className="generated-image"
+              onClick={() =>
+                onImageClick(
+                  msg.image.startsWith('data:')
+                    ? msg.image
+                    : `data:image/png;base64,${msg.image}`
+                )
+              }
             />
-            <div className="image-actions">
+
+            <div className="generated-image-actions">
               <button
-                className="btn-image-action"
-                onClick={() => onDownload(msg.image, getDownloadFilename(msg.toolName || 'output'))}
+                className="btn-tool"
+                onClick={() =>
+                  onDownload(
+                    msg.image.replace(/^data:image\/[^;]+;base64,/, ''),
+                    getDownloadName(msg.prompt, 'png')
+                  )
+                }
               >
-                ⬇ Download
+                ⬇ Download Image
               </button>
-              <button
-                className="btn-image-action"
-                onClick={() => onImageClick(`data:image/png;base64,${msg.image}`)}
-              >
-                🔍 Full size
-              </button>
+
               {onAddToAttachment && (
                 <button
-                  className="btn-image-action"
-                  onClick={() => onAddToAttachment(msg.image)}
+                  className="btn-tool"
+                  onClick={() =>
+                    onAddToAttachment(
+                      msg.image.replace(/^data:image\/[^;]+;base64,/, '')
+                    )
+                  }
                 >
-                  📎 Add to attachment
+                  + Use as Attachment
                 </button>
               )}
             </div>
           </div>
         )}
 
-        {/* Error indicator */}
+        {/* Generated video */}
+        {msg.videoUrl && (
+          <div className="generated-video-container">
+            <video
+              className="generated-video"
+              src={getVideoUrl(msg.videoUrl)}
+              controls
+              playsInline
+              preload="metadata"
+            >
+              Your browser does not support video playback.
+            </video>
+
+            <div className="generated-video-actions">
+              <a
+                className="btn-tool"
+                href={getVideoUrl(msg.videoUrl)}
+                download={getDownloadName(msg.prompt, 'mp4')}
+                target="_blank"
+                rel="noreferrer"
+              >
+                ⬇ Download Video
+              </a>
+            </div>
+
+            <div className="video-disclosure">
+              <strong>About this video</strong>
+              <p>
+                This video was assembled using AI-planned scenes and
+                relevant Pixabay stock footage. It is a stock-footage
+                compilation, not AI-generated motion.
+              </p>
+            </div>
+
+            {msg.scenes?.length > 0 && (
+              <details className="video-scenes">
+                <summary>View video scenes</summary>
+
+                {msg.scenes.map((scene: any, i: number) => (
+                  <div key={i} className="video-scene-item">
+                    <strong>
+                      Scene {scene.sceneNumber || i + 1}
+                      {scene.title ? `: ${scene.title}` : ''}
+                    </strong>
+
+                    {scene.description && (
+                      <p>{scene.description}</p>
+                    )}
+                  </div>
+                ))}
+              </details>
+            )}
+
+            {msg.videoSources?.length > 0 && (
+              <details className="video-sources">
+                <summary>Video sources and credits</summary>
+
+                {msg.videoSources.map((source: any, i: number) => (
+                  <div key={i} className="video-source-item">
+                    <span>
+                      {source.user
+                        ? `Contributor: ${source.user}`
+                        : `Video source ${i + 1}`}
+                    </span>
+
+                    {source.pageURL && (
+                      <a
+                        href={source.pageURL}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        View Pixabay source
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </details>
+            )}
+          </div>
+        )}
+
+        {/* Error */}
         {msg.error && (
-          <div
-            style={{
-              marginTop: 8,
-              padding: '8px 12px',
-              background: 'rgba(220, 38, 38, 0.1)',
-              border: '1px solid rgba(220, 38, 38, 0.2)',
-              borderRadius: 'var(--radius-xs)',
-              color: '#fca5a5',
-              fontSize: 13,
-            }}
-          >
-            {msg.content}
+          <div className="message-error">
+            ⚠️ {msg.content || 'Something went wrong.'}
+          </div>
+        )}
+
+        {/* Image path */}
+        {msg.imagePath && !msg.image && (
+          <div className="message-image-path">
+            Image saved: {msg.imagePath}
           </div>
         )}
       </div>
